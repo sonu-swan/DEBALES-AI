@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Debales Automation - Ops Console</title>
+<style>
+  :root { --bg:#0f1115; --panel:#171a21; --border:#2a2e38; --text:#e6e8eb; --muted:#8b91a0;
+          --ok:#3ecf8e; --fail:#f0554b; --pending:#f0c14b; --running:#4b9cf0; --accent:#7c8cff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family: -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif; font-size:14px; }
+  header { display:flex; align-items:center; gap:16px; padding:14px 20px; border-bottom:1px solid var(--border); background:var(--panel); position:sticky; top:0; z-index:5;}
+  header h1 { font-size:16px; margin:0; font-weight:600; }
+  header .sub { color:var(--muted); font-size:12px; }
+  select, button { background:#1f232c; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:6px 10px; font-size:13px; cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  button:disabled { opacity:.4; cursor:not-allowed; }
+  nav { display:flex; gap:4px; padding:10px 20px 0; border-bottom:1px solid var(--border); background:var(--panel); }
+  nav button { background:transparent; border:none; border-bottom:2px solid transparent; border-radius:0; padding:10px 14px; color:var(--muted); }
+  nav button.active { color:var(--text); border-bottom-color:var(--accent); }
+  main { padding:20px; max-width:1200px; margin:0 auto; }
+  table { width:100%; border-collapse:collapse; background:var(--panel); border:1px solid var(--border); border-radius:8px; overflow:hidden; }
+  th, td { text-align:left; padding:9px 12px; border-bottom:1px solid var(--border); vertical-align:top; }
+  th { color:var(--muted); font-weight:500; font-size:12px; text-transform:uppercase; letter-spacing:.03em; }
+  tr:last-child td { border-bottom:none; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:10px; font-size:11px; font-weight:600; text-transform:uppercase; }
+  .badge.success, .badge.processed { background:rgba(62,207,142,.15); color:var(--ok); }
+  .badge.failed { background:rgba(240,85,75,.15); color:var(--fail); }
+  .badge.pending, .badge.received, .badge.queued { background:rgba(240,193,75,.15); color:var(--pending); }
+  .badge.running { background:rgba(75,156,240,.15); color:var(--running); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size:12px; color:var(--muted); }
+  .muted { color:var(--muted); }
+  .panel { display:none; }
+  .panel.active { display:block; }
+  .toolbar { display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; }
+  .toolbar .filters { display:flex; gap:8px; }
+  pre.payload { max-width:340px; max-height:110px; overflow:auto; margin:0; white-space:pre-wrap; word-break:break-word; font-size:11px; color:var(--muted); }
+  .empty { padding:30px; text-align:center; color:var(--muted); }
+  .hint { color:var(--muted); font-size:12px; margin-top:10px; }
+  code { background:#1f232c; padding:1px 5px; border-radius:4px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Debales &middot; Automation Ops Console</h1>
+  <span class="sub">read-only, auto-refreshing every 4s</span>
+  <div style="flex:1"></div>
+  <label class="sub">Logged in as:</label>
+  <select id="tenantSelect"></select>
+</header>
+
+<nav>
+  <button data-panel="events" class="active">Webhook Events</button>
+  <button data-panel="rules">Automation Rules</button>
+  <button data-panel="jobs">Job Executions</button>
+  <button data-panel="notifications">Notifications</button>
+</nav>
+
+<main>
+
+  <div id="events" class="panel active">
+    <div class="toolbar"><strong>Incoming webhook events</strong><span class="hint">Each row = one inbound webhook, deduplicated on (tenant, source, dedupeKey).</span></div>
+    <table><thead><tr>
+      <th>Received</th><th>Source</th><th>Event Type</th><th>Status</th><th>Rules Matched</th><th>Payload</th>
+    </tr></thead><tbody id="eventsBody"></tbody></table>
+  </div>
+
+  <div id="rules" class="panel">
+    <div class="toolbar"><strong>Configured automation rules</strong><span class="hint">Read-only view here; create/edit via the REST API (POST/PUT /rules).</span></div>
+    <table><thead><tr>
+      <th>Name</th><th>Trigger</th><th>Conditions</th><th>Actions</th><th>Enabled</th>
+    </tr></thead><tbody id="rulesBody"></tbody></table>
+  </div>
+
+  <div id="jobs" class="panel">
+    <div class="toolbar">
+      <strong>Job executions</strong>
+      <div class="filters">
+        <select id="statusFilter">
+          <option value="">All statuses</option>
+          <option value="pending">Pending</option>
+          <option value="running">Running</option>
+          <option value="success">Success</option>
+          <option value="failed">Failed</option>
+        </select>
+      </div>
+    </div>
+    <table><thead><tr>
+      <th>Created</th><th>Rule</th><th>Action</th><th>Status</th><th>Attempts</th><th>Error</th><th>Result</th><th></th>
+    </tr></thead><tbody id="jobsBody"></tbody></table>
+  </div>
+
+  <div id="notifications" class="panel">
+    <div class="toolbar"><strong>Notifications sent (notify_team action output)</strong></div>
+    <table><thead><tr><th>Sent</th><th>Channel</th><th>Message</th></tr></thead><tbody id="notificationsBody"></tbody></table>
+  </div>
+
+</main>
+
+<script>
+const API = '';
+let tenants = [];
+let currentApiKey = null;
+
+async function apiFetch(path) {
+  const res = await fetch(API + path, { headers: currentApiKey ? { 'X-Api-Key': currentApiKey } : {} });
+  if (!res.ok) return [];
+  return res.json();
+}
+
+function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function fmtTime(d) { return d ? new Date(d).toLocaleString() : '-'; }
+function badge(status) { return `<span class="badge ${status}">${status}</span>`; }
+
+async function loadTenants() {
+  tenants = await apiFetch('/tenants');
+  const sel = document.getElementById('tenantSelect');
+  sel.innerHTML = tenants.map(t => `<option value="${t.apiKey}">${esc(t.name)} (${esc(t.slug)})</option>`).join('');
+  if (tenants.length) {
+    currentApiKey = tenants[0].apiKey;
+    sel.value = currentApiKey;
+  }
+  sel.onchange = () => { currentApiKey = sel.value; refreshAll(); };
+}
+
+async function loadEvents() {
+  const events = await apiFetch('/webhooks?limit=100');
+  const body = document.getElementById('eventsBody');
+  if (!events.length) { body.innerHTML = `<tr><td colspan="6" class="empty">No events yet. Send one with scripts/send-webhook.js</td></tr>`; return; }
+  body.innerHTML = events.map(e => `
+    <tr>
+      <td>${fmtTime(e.createdAt)}</td>
+      <td>${esc(e.source)}</td>
+      <td>${esc(e.eventType)}</td>
+      <td>${badge(e.status)}</td>
+      <td>${e.matchedRuleCount ?? 0}${e.error ? `<div class="mono">${esc(e.error)}</div>` : ''}</td>
+      <td><pre class="payload">${esc(JSON.stringify(e.payload, null, 1))}</pre></td>
+    </tr>`).join('');
+}
+
+async function loadRules() {
+  const rules = await apiFetch('/rules');
+  const body = document.getElementById('rulesBody');
+  if (!rules.length) { body.innerHTML = `<tr><td colspan="5" class="empty">No rules configured for this tenant.</td></tr>`; return; }
+  body.innerHTML = rules.map(r => `
+    <tr>
+      <td>${esc(r.name)}</td>
+      <td>${esc(r.source)} / ${esc(r.eventType)}</td>
+      <td class="mono">${r.conditions.map(c => `${c.field} ${c.operator} ${JSON.stringify(c.value)}`).join('<br/>') || 'always'}</td>
+      <td class="mono">${r.actions.map(a => esc(a.type)).join(', ')}</td>
+      <td>${r.enabled ? badge('success') : badge('failed')}</td>
+    </tr>`).join('');
+}
+
+async function replay(id) {
+  await fetch(`${API}/jobs/${id}/replay`, { method: 'POST', headers: { 'X-Api-Key': currentApiKey } });
+  loadJobs();
+}
+
+async function loadJobs() {
+  const status = document.getElementById('statusFilter').value;
+  const jobs = await apiFetch(`/jobs${status ? '?status=' + status : ''}`);
+  const body = document.getElementById('jobsBody');
+  if (!jobs.length) { body.innerHTML = `<tr><td colspan="8" class="empty">No job executions yet.</td></tr>`; return; }
+  body.innerHTML = jobs.map(j => `
+    <tr>
+      <td>${fmtTime(j.createdAt)}</td>
+      <td>${esc(j.ruleName)}</td>
+      <td>${esc(j.actionType)}</td>
+      <td>${badge(j.status)}</td>
+      <td>${j.attempts}</td>
+      <td class="mono">${esc(j.lastError || '')}</td>
+      <td><pre class="payload">${esc(JSON.stringify(j.result || {}, null, 1))}</pre></td>
+      <td>${j.status === 'failed' ? `<button onclick="replay('${j._id}')">Replay</button>` : ''}</td>
+    </tr>`).join('');
+}
+
+async function loadNotifications() {
+  const notes = await apiFetch('/notifications');
+  const body = document.getElementById('notificationsBody');
+  if (!notes.length) { body.innerHTML = `<tr><td colspan="3" class="empty">No notifications sent yet.</td></tr>`; return; }
+  body.innerHTML = notes.map(n => `<tr><td>${fmtTime(n.createdAt)}</td><td>${esc(n.channel)}</td><td>${esc(n.message)}</td></tr>`).join('');
+}
+
+async function refreshAll() {
+  if (!currentApiKey) return;
+  await Promise.all([loadEvents(), loadRules(), loadJobs(), loadNotifications()]);
+}
+
+document.querySelectorAll('nav button').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById(btn.dataset.panel).classList.add('active');
+  };
+});
+document.getElementById('statusFilter').onchange = loadJobs;
+
+(async function init() {
+  await loadTenants();
+  await refreshAll();
+  setInterval(refreshAll, 4000);
+})();
+</script>
+</body>
+</html>
